@@ -38,3 +38,7 @@ Para generar la versión portable, instala `pyinstaller` y ejecuta `build.bat` d
 La he usado con una Skydimo SK0127 por USB (puerto serie). El modo HID está programado, pero no lo he podido probar.
 
 Es un proyecto personal, sin relación con Skydimo. La letra de la interfaz es [Noto Sans](codigo-fuente/assets/fonts/OFL.txt).
+
+## Licencia
+
+© 2026 Dexyonise. Puedes usar y modificar el código bajo la [GPL-3.0](LICENSE): si lo compartes, hazlo con la misma licencia.
