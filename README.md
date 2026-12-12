@@ -17,6 +17,8 @@ La ventana está hecha en Python con PyQt6. El trabajo pesado lo hace un motor e
 
 El motor empezó en Python. Al reescribirlo en Rust pasó de usar un 7,9 % de un núcleo a un 2,1 %, con la misma tira y el mismo resultado.
 
+En la practica el consumo es de 0,1% - 0,5% de CPU y 0,7% de GPU, (Intel Core I5-13600KF - RTX 3060 12gb)
+
 ## Probarlo
 
 Necesitas Python 3.10 o posterior y Rust (con las herramientas de compilación de Microsoft).
