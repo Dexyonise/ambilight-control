@@ -5,6 +5,13 @@
 //!   pausa no depende del contenido de la pantalla.
 //! - Negro breve: la captura pasa de color a negro y vuelve en poco tiempo.
 //!   Las pantallas de carga suelen durar mas y no se registran.
+//! - Hueco de captura: dos frames de la captura separados mas de lo normal.
+//! - Hilo despierto tarde / ciclo de captura lento: distinguen un PC sin CPU
+//!   libre de una llamada de captura bloqueada.
+//!
+//! Keep-alive: el firmware Adalight apaga la tira si deja de recibir datos, asi
+//! que sin frames nuevos (p. ej. Windows niega la captura) se reenvia el ultimo
+//! color cada `KEEPALIVE`.
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +21,10 @@ pub const GAP_MIN: Duration = Duration::from_millis(300);
 pub const DARK_MAX: Duration = Duration::from_millis(1500);
 /// Byte maximo que cuenta como "negro" (todas las componentes).
 pub const DARK_LEVEL: u8 = 8;
+/// Reenvio del ultimo color sin frames nuevos (menor que `GAP_MIN`).
+pub const KEEPALIVE: Duration = Duration::from_millis(200);
+/// Retraso al despertar o duracion de un ciclo de captura que se avisa.
+pub const STALL_MIN: Duration = Duration::from_millis(250);
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -21,11 +32,18 @@ pub enum Event {
     Gap(u64),
     /// Negro breve de la captura, en ms.
     BriefDark(u64),
+    /// Pausa entre frames de la captura, en ms.
+    CaptureGap(u64),
+    /// El hilo LED desperto tarde, en ms de retraso.
+    LateWake(u64),
+    /// Un ciclo de captura tardo esto, en ms.
+    SlowCapture(u64),
 }
 
 #[derive(Default)]
 pub struct LedWatch {
     last_send: Option<Instant>,
+    last_frame: Option<Instant>,
     dark_since: Option<Instant>,
     seen_color: bool,
 }
@@ -53,6 +71,35 @@ impl LedWatch {
         ev
     }
 
+    /// Toca reenviar el ultimo color (keep-alive).
+    pub fn keepalive_due(&self, now: Instant) -> bool {
+        self.last_send.is_some_and(|t| now.saturating_duration_since(t) >= KEEPALIVE)
+    }
+
+    /// Espera maxima por un frame sin pasarse del siguiente keep-alive.
+    pub fn wait_for(&self, now: Instant, wait: Duration) -> Duration {
+        match self.last_send {
+            Some(t) => {
+                let left = KEEPALIVE.saturating_sub(now.saturating_duration_since(t));
+                wait.min(left.max(Duration::from_millis(1)))
+            }
+            None => wait,
+        }
+    }
+
+    /// Llamar con cada frame nuevo de la captura: avisa si llego tarde.
+    pub fn on_frame_gap(&mut self, now: Instant, interval: Duration) -> Option<Event> {
+        let limit = GAP_MIN.max(interval * 3);
+        let ev = match self.last_frame {
+            Some(t) if now.saturating_duration_since(t) > limit => {
+                Some(Event::CaptureGap(now.saturating_duration_since(t).as_millis() as u64))
+            }
+            _ => None,
+        };
+        self.last_frame = Some(now);
+        ev
+    }
+
     /// Llamar con cada frame nuevo de la captura (antes de interpolar).
     pub fn on_frame(&mut self, now: Instant, rgb: &[u8]) -> Option<Event> {
         if is_dark(rgb) {
@@ -66,6 +113,16 @@ impl LedWatch {
         let dur = now.saturating_duration_since(start);
         (dur <= DARK_MAX).then_some(Event::BriefDark(dur.as_millis() as u64))
     }
+}
+
+/// `waited` = lo que tardo en volver una espera de `wait` sin frame.
+pub fn late_wake(waited: Duration, wait: Duration) -> Option<Event> {
+    let late = waited.saturating_sub(wait);
+    (late > STALL_MIN).then_some(Event::LateWake(late.as_millis() as u64))
+}
+
+pub fn slow_capture(took: Duration) -> Option<Event> {
+    (took > STALL_MIN).then_some(Event::SlowCapture(took.as_millis() as u64))
 }
 
 #[cfg(test)]
@@ -137,6 +194,63 @@ mod tests {
         let t0 = Instant::now();
         w.on_frame(t0, &[0, 0, 0]);
         assert_eq!(w.on_frame(t0 + IV * 4, &[90, 0, 0]), None);
+    }
+
+    #[test]
+    fn keepalive_tras_200_ms_sin_envio() {
+        let mut w = LedWatch::default();
+        let t0 = Instant::now();
+        assert!(!w.keepalive_due(t0), "sin envios previos no hay nada que reenviar");
+        w.on_send(t0, IV);
+        assert!(!w.keepalive_due(t0 + Duration::from_millis(150)));
+        assert!(w.keepalive_due(t0 + KEEPALIVE));
+    }
+
+    #[test]
+    fn espera_no_pasa_del_keepalive() {
+        let mut w = LedWatch::default();
+        let t0 = Instant::now();
+        let wait = Duration::from_millis(500);
+        assert_eq!(w.wait_for(t0, wait), wait);
+        w.on_send(t0, IV);
+        assert_eq!(w.wait_for(t0 + Duration::from_millis(50), wait), Duration::from_millis(150));
+        assert_eq!(w.wait_for(t0 + Duration::from_secs(1), wait), Duration::from_millis(1));
+    }
+
+    #[test]
+    fn keepalive_evita_aviso_de_pausa() {
+        let mut w = LedWatch::default();
+        let t0 = Instant::now();
+        for i in 0..20 {
+            assert_eq!(w.on_send(t0 + KEEPALIVE * i, IV), None);
+        }
+    }
+
+    #[test]
+    fn hueco_de_captura_avisa() {
+        let mut w = LedWatch::default();
+        let t0 = Instant::now();
+        assert_eq!(w.on_frame_gap(t0, IV), None);
+        assert_eq!(w.on_frame_gap(t0 + IV, IV), None);
+        assert_eq!(
+            w.on_frame_gap(t0 + IV + Duration::from_millis(900), IV),
+            Some(Event::CaptureGap(900))
+        );
+        w.reset();
+        assert_eq!(w.on_frame_gap(t0 + Duration::from_secs(9), IV), None);
+    }
+
+    #[test]
+    fn hilo_despierta_tarde() {
+        let w = Duration::from_millis(100);
+        assert_eq!(late_wake(Duration::from_millis(300), w), None);
+        assert_eq!(late_wake(Duration::from_millis(900), w), Some(Event::LateWake(800)));
+    }
+
+    #[test]
+    fn ciclo_de_captura_lento() {
+        assert_eq!(slow_capture(Duration::from_millis(120)), None);
+        assert_eq!(slow_capture(Duration::from_millis(1400)), Some(Event::SlowCapture(1400)));
     }
 
     #[test]

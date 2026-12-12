@@ -9,7 +9,7 @@ use crate::ipc::{
     CMD_COLORFULL, CMD_CONFIG, CMD_QUIT, CMD_START, CMD_STOP, Command, LogAgg, Out,
 };
 use crate::led;
-use crate::ledwatch::{Event as WatchEvent, LedWatch};
+use crate::ledwatch::{late_wake, slow_capture, Event as WatchEvent, LedWatch};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -362,9 +362,13 @@ fn capture_worker(sh: Arc<Shared>, stop: Arc<AtomicBool>) {
             wait_until(next_t, &stop);
             continue;
         }
+        let t0 = Instant::now();
         match catch_unwind(AssertUnwindSafe(|| tick_capture(&sh))) {
             Ok(_) => {}
             Err(e) => sh.log(&format!("capture worker:\n{}", panic_text(e)), "ERROR"),
+        }
+        if let Some(ev) = slow_capture(t0.elapsed()) {
+            log_watch(&sh, ev);
         }
         let interval = Duration::from_secs_f64(lock(&sh.intervals).0.max(0.01));
         next_t += interval;
@@ -388,15 +392,28 @@ fn led_worker(sh: Arc<Shared>, stop: Arc<AtomicBool>) {
         // marcados (decision del usuario 2026-12-10). Python declaraba ~1,5x
         // pero en la practica tambien enviaba al ritmo de captura.
         // Sin frame nuevo en 2 intervalos (captura parada o fallando) se sigue
-        // interpolando hacia el ultimo objetivo a ese ritmo hasta llegar.
+        // interpolando hacia el ultimo objetivo a ese ritmo hasta llegar, y
+        // despues se reenvia cada KEEPALIVE para que la tira no se apague.
         let (cap_interval, led_dt) = *lock(&sh.intervals);
-        let wait = Duration::from_secs_f64((cap_interval * 2.0).clamp(0.02, 0.5));
+        let interval = Duration::from_secs_f64(cap_interval.max(0.001));
+        let wait = watch.wait_for(
+            Instant::now(),
+            Duration::from_secs_f64((cap_interval * 2.0).clamp(0.02, 0.5)),
+        );
+        let t_wait = Instant::now();
         let colors = sh.queue.get_latest(wait);
         if stop.load(Ordering::SeqCst) {
             break;
         }
+        if let (None, Some(ev)) = (&colors, late_wake(t_wait.elapsed(), wait)) {
+            log_watch(&sh, ev);
+        }
         if let Some(c) = &colors {
-            if let Some(ev) = watch.on_frame(Instant::now(), c) {
+            let now = Instant::now();
+            if let Some(ev) = watch.on_frame_gap(now, interval) {
+                log_watch(&sh, ev);
+            }
+            if let Some(ev) = watch.on_frame(now, c) {
                 log_watch(&sh, ev);
             }
             let mut st = lock(&sh.led);
@@ -408,7 +425,7 @@ fn led_worker(sh: Arc<Shared>, stop: Arc<AtomicBool>) {
                 st.display = Some(target.clone());
             }
             converging = true;
-        } else if !converging {
+        } else if !converging && !watch.keepalive_due(Instant::now()) {
             continue;
         }
         let led_dt = led_dt.max(0.001);
@@ -417,7 +434,6 @@ fn led_worker(sh: Arc<Shared>, stop: Arc<AtomicBool>) {
                 if colors.is_none() && done {
                     converging = false;
                 }
-                let interval = Duration::from_secs_f64(cap_interval.max(0.001));
                 if let Some(ev) = watch.on_send(Instant::now(), interval) {
                     log_watch(&sh, ev);
                 }
@@ -436,6 +452,18 @@ fn log_watch(sh: &Shared, ev: WatchEvent) {
         WatchEvent::BriefDark(ms) => {
             sh.log(&format!("[LED] Negro breve en la captura: {ms} ms"), "DEBUG")
         }
+        WatchEvent::CaptureGap(ms) => sh.log(
+            &format!("[LED] Captura sin imagen nueva durante {ms} ms (la tira mantiene el último color)"),
+            "WARNING",
+        ),
+        WatchEvent::LateWake(ms) => sh.log(
+            &format!("[LED] Hilo LED despertó {ms} ms tarde: Windows no le dio CPU"),
+            "WARNING",
+        ),
+        WatchEvent::SlowCapture(ms) => sh.log(
+            &format!("[Capture] Un ciclo de captura tardó {ms} ms (llamada de captura bloqueada)"),
+            "WARNING",
+        ),
     }
 }
 
