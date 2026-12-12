@@ -1,0 +1,22 @@
+# Compilados (se regeneran con cargo y build.bat)
+target/
+build/
+dist/
+__pycache__/
+*.pyc
+
+# Datos de ejecución y ajustes personales
+logs/
+*.log
+profiles/
+
+# Pruebas desechables
+temp/
+
+# Notas y documentos de trabajo: solo locales, no se publican
+/contexto/
+/auditoria_2026-11/
+/CHANGELOG.md
+/CLEANUP.md
+/PROJECT_CONTEXT.md
+/RESOURCE_REGISTRY.md

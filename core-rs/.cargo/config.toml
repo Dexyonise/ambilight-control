@@ -1,0 +1,4 @@
+# CRT de MSVC enlazado estáticamente: core-ambilight.exe no depende de
+# VCRUNTIME140.dll; la app funciona sin instalar nada aparte.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

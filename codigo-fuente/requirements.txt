@@ -1,0 +1,13 @@
+# Ambilight Control – Skydimo
+# Dependencias de la UI (Python). El motor es core-rs (Rust): lo compila
+# build.bat con cargo y se distribuye como core-ambilight.exe.
+
+# Interfaz gráfica
+PyQt6>=6.5.0
+
+# Geometría de monitores (core/monitors.py)
+mss>=9.0.0
+
+# Búsqueda de la tira desde la UI (core/device.py)
+pyserial>=3.5
+hidapi>=0.14.0
